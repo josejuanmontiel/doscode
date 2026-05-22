@@ -34,10 +34,16 @@ def read_prompt(stream: TextIO) -> Prompt | None:
     return Prompt(text=text, declared_length=declared)
 
 
+def sanitize_for_dos(text: str) -> str:
+    """Removes emojis and non-CP437 compatible characters."""
+    # Try to encode to CP437, replacing unmappable chars with '?', then decode back
+    return text.encode('cp437', errors='replace').decode('cp437')
+
+
 def encode_line(text: str) -> str:
     """Encode one streamed response line for the DOS client."""
-
-    return f"LINE {text}\r\n"
+    sanitized = sanitize_for_dos(text)
+    return f"LINE {sanitized}\r\n"
 
 
 def encode_end() -> str:

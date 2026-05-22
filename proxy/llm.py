@@ -13,11 +13,18 @@ import time
 import urllib.request
 from collections.abc import Iterator
 
+from mcp import MCP_TOOLS, format_tool_call
+
 
 SYSTEM_PROMPT = """You are DOSCODE, an AI coding agent for real MS-DOS.
-Be concise, stream progress, and use simple tool tags only when useful:
-<READ path=\"FILE\">, <WRITE path=\"FILE\">... </WRITE>, and <RUN>...</RUN>.
-Never emit complex JSON for the DOS client."""
+You are running in a retro MS-DOS environment (e.g. MS-DOS 6.22 or DOSBox). 
+The screen is limited to 80x25 text mode using the CP437 character set.
+IMPORTANT RULES:
+1. NEVER USE EMOJIS or Unicode characters. Use ASCII only.
+2. Be concise and stream your progress.
+3. You have access to tools to interact with the file system and run commands.
+4. If you write content to documents, you MUST use DOS CRLF line endings.
+5. Do not emit complex JSON directly to the user. Use the provided tools."""
 
 
 class LLMClient:
@@ -74,18 +81,36 @@ class LLMClient:
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": prompt},
             ],
+            "tools": MCP_TOOLS,
         }
         data = self._post_json(f"{base}/chat/completions", payload)
-        content = data["choices"][0]["message"]["content"]
-        yield from self._chunk_lines(content)
+        message = data["choices"][0]["message"]
+        
+        if "tool_calls" in message and message["tool_calls"]:
+            for tool_call in message["tool_calls"]:
+                function_call = tool_call["function"]
+                yield from format_tool_call(function_call["name"], function_call["arguments"])
+        elif "content" in message and message["content"]:
+            yield from self._chunk_lines(message["content"])
 
     def _claude(self, prompt: str) -> Iterator[str]:
         base = self.base_url or "https://api.anthropic.com/v1"
+        
+        # Adapt tools to Claude's format
+        claude_tools = []
+        for tool in MCP_TOOLS:
+            claude_tools.append({
+                "name": tool["function"]["name"],
+                "description": tool["function"]["description"],
+                "input_schema": tool["function"]["parameters"],
+            })
+
         payload = {
             "model": self.model,
             "max_tokens": 1024,
             "system": SYSTEM_PROMPT,
             "messages": [{"role": "user", "content": prompt}],
+            "tools": claude_tools,
         }
         data = self._post_json(
             f"{base}/messages",
@@ -96,8 +121,12 @@ class LLMClient:
                 "x-api-key": self.api_key,
             },
         )
-        text = "\n".join(part.get("text", "") for part in data.get("content", []) if part.get("type") == "text")
-        yield from self._chunk_lines(text)
+        
+        for part in data.get("content", []):
+            if part.get("type") == "tool_use":
+                yield from format_tool_call(part["name"], part["input"])
+            elif part.get("type") == "text":
+                yield from self._chunk_lines(part["text"])
 
     def _ollama(self, prompt: str) -> Iterator[str]:
         base = self.base_url or "http://127.0.0.1:11434"
